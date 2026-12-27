@@ -142,6 +142,7 @@ GEM
     meilisearch (0.33.0)
       httparty (~> 0.24)
     mini_mime (1.1.5)
+    mini_portile2 (2.8.9)
     minitest (6.0.6)
       drb (~> 2.0)
       prism (~> 1.5)
@@ -164,7 +165,10 @@ GEM
     net-smtp (0.5.1)
       net-protocol
     nio4r (2.7.5)
-    nokogiri (1.19.4-x86_64-linux-gnu)
+    nokogiri (1.20.0)
+      mini_portile2 (~> 2.8.2)
+      racc (~> 1.4)
+    nokogiri (1.20.0-x86_64-linux-gnu)
       racc (~> 1.4)
     opensearch-ruby (3.4.0)
       faraday (>= 1.0, < 3)
@@ -173,6 +177,7 @@ GEM
     parser (3.3.12.0)
       ast (~> 2.4.1)
       racc
+    pg (1.6.3)
     pg (1.6.3-x86_64-linux)
     pp (0.6.4)
       prettyprint
@@ -274,6 +279,8 @@ GEM
       rubocop-rails (>= 2.30)
     ruby-progressbar (1.13.0)
     securerandom (0.4.1)
+    sqlite3 (2.9.6)
+      mini_portile2 (~> 2.8.0)
     sqlite3 (2.9.6-x86_64-linux-gnu)
     stackprof (0.2.28)
     thor (1.5.0)
@@ -317,4 +324,4 @@ DEPENDENCIES
   typesense
 
 BUNDLED WITH
-   2.7.2
+  4.1.4
