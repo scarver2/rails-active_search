@@ -20,6 +20,28 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
     assert verification.compatible?, verification.describe
   end
 
+  test "SQL Server checks Full-Text Search before creating the search table" do
+    skip "only SQL Server needs this migration preflight" unless store_adapter_name == :sqlserver
+    assert_not table_exists?
+
+    migration = build_migration
+    migration.define_singleton_method(:execute) do |sql|
+      if sql.include?("IsFullTextInstalled")
+        raise ActiveRecord::StatementInvalid, "SQL Server Full-Text Search is not installed"
+      end
+
+      connection.execute(sql)
+    end
+
+    error = assert_raises(ActiveRecord::StatementInvalid) { migration.migrate(:up) }
+    assert_match "Full-Text Search is not installed", error.message
+    assert_not table_exists?, "a failed preflight must leave the table uncreated"
+
+    run_migration(:up)
+
+    assert table_exists?, "the same migration must succeed once Full-Text Search is available"
+  end
+
   test "a declaration with collections builds an index that filters one" do
     index = ActiveSearch.index(:collection_probes)
     source = index.store.migration_source(index)
@@ -492,8 +514,12 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
     end
 
     def run_migration(direction)
+      build_migration.migrate(direction)
+    end
+
+    def build_migration
       Object.send(:remove_const, @source.class_name) if Object.const_defined?(@source.class_name)
       Object.class_eval(@source.to_ruby) # rubocop:disable Security/Eval
-      Object.const_get(@source.class_name).new.migrate(direction)
+      Object.const_get(@source.class_name).new
     end
 end

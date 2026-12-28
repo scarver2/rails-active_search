@@ -128,6 +128,11 @@ module ActiveSearch
         []
       end
 
+      # Adapter-specific checks that must run before creating any schema objects.
+      def migration_preflight_lines(text_names)
+        []
+      end
+
       # The declared fields that become ordinary columns on the document table.
       def table_fields(definition)
         definition.fields

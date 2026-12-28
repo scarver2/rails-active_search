@@ -24,6 +24,19 @@ module ActiveSearch
         [ "  disable_ddl_transaction!", "" ]
       end
 
+      def migration_preflight_lines(text_names)
+        return [] if text_names.empty?
+
+        [
+          "    reversible do |direction|",
+          "      direction.up do",
+          "        execute \"IF COALESCE(FULLTEXTSERVICEPROPERTY('IsFullTextInstalled'), 0) <> 1 THROW 50000, 'SQL Server Full-Text Search is not installed', 1\"",
+          "      end",
+          "    end",
+          ""
+        ]
+      end
+
       def search_index_lines(table_name, text_names)
         return [] if text_names.empty?
 
@@ -36,7 +49,6 @@ module ActiveSearch
           "",
           "    reversible do |direction|",
           "      direction.up do",
-          "        execute \"IF FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') <> 1 THROW 50000, 'SQL Server Full-Text Search is not installed', 1\"",
           "        execute \"IF NOT EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE name = '#{CATALOG_NAME}') CREATE FULLTEXT CATALOG [#{CATALOG_NAME}]\"",
           "        execute \"CREATE FULLTEXT INDEX ON [#{table_name}] (#{columns}) KEY INDEX [#{key_index}] ON [#{CATALOG_NAME}] WITH CHANGE_TRACKING AUTO\"",
           "      end",
