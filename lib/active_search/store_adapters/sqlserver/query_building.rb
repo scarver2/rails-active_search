@@ -25,13 +25,15 @@ module ActiveSearch
           end
 
           def apply_search(model, query_context, index, routing:)
-            connection = model.connection
+            connection, fulltext_index, stopwords = translating_errors do
+              database = model.connection
+              details = fulltext_index_details(database, model.table_name)
+              [ database, details, fulltext_stopwords(database, details) ]
+            end
             table = connection.quote_table_name(model.table_name)
             columns = query_context.fields.map { |field| connection.quote_column_name(field) }
             column_list = columns.one? ? columns.first : "(#{columns.join(', ')})"
-            fulltext_index = fulltext_index_details(connection, model.table_name)
-            sanitized_query = sanitize_contains_query(query_context.query.to_s,
-              stopwords: fulltext_stopwords(connection, fulltext_index))
+            sanitized_query = sanitize_contains_query(query_context.query.to_s, stopwords: stopwords)
             return model.none.select(Arel.sql(id_select_sql(model, index)), "0 AS score") if sanitized_query.blank?
 
             search = connection.quote(sanitized_query)
@@ -63,7 +65,7 @@ module ActiveSearch
               WHERE fulltext_indexes.object_id = OBJECT_ID(#{connection.quote(table)})
             SQL
 
-            details || raise(ConfigurationError, "No SQL Server full-text key found for #{table}")
+            details || raise(AdapterError, "No SQL Server full-text key found for #{table}")
           end
 
           # SQL Server has no boolean scalar type, so COALESCE(predicate, false) is invalid SQL.

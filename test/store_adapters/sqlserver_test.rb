@@ -26,6 +26,21 @@ class SqlserverTest < ActiveSupport::TestCase
     assert_empty store.send(:sanitize_contains_query, '"To Be" ...', stopwords: stopwords)
   end
 
+  test "translates full-text catalog read errors and preserves the original cause" do
+    store = ActiveSearch::StoreAdapters::Sqlserver.new
+    failure = ActiveRecord::StatementInvalid.new("catalog lookup failed")
+    connection = Object.new
+    connection.define_singleton_method(:quote) { |value| value.inspect }
+    connection.define_singleton_method(:select_one) { |_| raise failure }
+    model = Struct.new(:connection, :table_name).new(connection, "article_documents")
+
+    error = assert_raises(ActiveSearch::AdapterError) do
+      store.send(:apply_search, model, nil, nil, routing: nil)
+    end
+
+    assert_same failure, error.cause
+  end
+
   test "expects SQL Server's reported string type for collection columns" do
     field = ActiveSearch::Index::Field.new(:labels, :string, multiple: true)
 
