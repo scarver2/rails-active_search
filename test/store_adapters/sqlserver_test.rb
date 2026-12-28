@@ -13,13 +13,17 @@ class SqlserverTest < ActiveSupport::TestCase
     assert_equal '"alpha" AND "beta"', store.send(:sanitize_contains_query, "+alpha -beta")
   end
 
-  test "omits SQL Server stopwords from plain term conjunctions" do
+  test "omits stopword-only operands and retains searchable phrases" do
     store = ActiveSearch::StoreAdapters::Sqlserver.new
-    stopwords = { "all" => true, "be" => true, "to" => true, "will" => true }
+    stopwords = { "all" => true, "be" => true, "the" => true, "to" => true, "will" => true }
 
     assert_equal '"Fields"', store.send(:sanitize_contains_query, "All Fields", stopwords: stopwords)
     assert_equal '"Destroyed"', store.send(:sanitize_contains_query, "Will Be Destroyed", stopwords: stopwords)
     assert_empty store.send(:sanitize_contains_query, "To Be", stopwords: stopwords)
+    assert_equal '"Fields"', store.send(:sanitize_contains_query, "All, Fields", stopwords: stopwords)
+    assert_equal '"Fields"', store.send(:sanitize_contains_query, '"the, all" Fields', stopwords: stopwords)
+    assert_equal '"the ruby guide"', store.send(:sanitize_contains_query, '"the ruby guide"', stopwords: stopwords)
+    assert_empty store.send(:sanitize_contains_query, '"To Be" ...', stopwords: stopwords)
   end
 
   test "expects SQL Server's reported string type for collection columns" do

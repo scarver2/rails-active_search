@@ -35,11 +35,28 @@ module ActiveSearch
 
             search = connection.quote(sanitized_query)
             fulltext = "CONTAINSTABLE(#{table}, #{column_list}, #{search}) AS [active_search_fts]"
-            primary_key = connection.quote_column_name(model.primary_key)
+            key = connection.quote_column_name(fulltext_key_column(connection, model.table_name))
 
             model
               .select(Arel.sql(id_select_sql(model, index)), "[active_search_fts].[RANK] AS score")
-              .joins("INNER JOIN #{fulltext} ON #{table}.#{primary_key} = [active_search_fts].[KEY]")
+              .joins("INNER JOIN #{fulltext} ON #{table}.#{key} = [active_search_fts].[KEY]")
+          end
+
+          def fulltext_key_column(connection, table)
+            key = connection.select_value(<<~SQL.squish)
+              SELECT columns.name
+              FROM sys.fulltext_indexes AS fulltext_indexes
+              INNER JOIN sys.index_columns AS key_columns
+                ON key_columns.object_id = fulltext_indexes.object_id
+               AND key_columns.index_id = fulltext_indexes.unique_index_id
+               AND key_columns.key_ordinal = 1
+              INNER JOIN sys.columns AS columns
+                ON columns.object_id = key_columns.object_id
+               AND columns.column_id = key_columns.column_id
+              WHERE fulltext_indexes.object_id = OBJECT_ID(#{connection.quote(table)})
+            SQL
+
+            key || raise(ConfigurationError, "No SQL Server full-text key found for #{table}")
           end
 
           # SQL Server has no boolean scalar type, so COALESCE(predicate, false) is invalid SQL.
@@ -66,11 +83,12 @@ module ActiveSearch
 
             while remaining.present?
               if (phrase = remaining.match(/\A"([^"]*)"/))
-                terms << quote_contains_term(phrase[1]) unless phrase[1].blank?
+                term = phrase[1]
+                terms << quote_contains_term(term) if searchable_contains_term?(term, stopwords)
                 remaining = phrase.post_match
               elsif (word = remaining.match(/\A(\S+)/))
                 term = word[1].delete('"').sub(/\A[+\-~<>]+/, "")
-                terms << quote_contains_term(term) unless term.blank? || stopwords.key?(term.downcase)
+                terms << quote_contains_term(term) if searchable_contains_term?(term, stopwords)
                 remaining = word.post_match
               else
                 remaining = remaining.lstrip
@@ -78,6 +96,14 @@ module ActiveSearch
             end
 
             terms.join(" AND ")
+          end
+
+          # Check operands for words without changing the spelling or order of a retained phrase.
+          # SQL Server's parser DMV requires catalog-creation permission, so avoid it at runtime.
+          def searchable_contains_term?(term, stopwords)
+            term.scan(/[[:alnum:]\p{M}]+(?:['’][[:alnum:]\p{M}]+)*/).any? do |word|
+              !stopwords.key?(word.downcase)
+            end
           end
 
           def fulltext_stopwords(connection)

@@ -42,6 +42,30 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
     assert table_exists?, "the same migration must succeed once Full-Text Search is available"
   end
 
+  test "SQL Server joins search hits on the configured full-text key" do
+    skip "only SQL Server returns a separate full-text key" unless store_adapter_name == :sqlserver
+    run_migration(:up)
+
+    connection = ActiveRecord::Base.connection
+    table = @source.table_name
+    key_index = "index_#{table}_on_external_key"
+    connection.execute("DROP FULLTEXT INDEX ON [#{table}]")
+    connection.add_column(table, :external_key, :integer, null: false)
+    connection.add_index(table, :external_key, unique: true, name: key_index)
+    CreationProbeDocument.reset_column_information
+    CreationProbeDocument.create!(article_id: 42, title: "sunflower", external_key: 10_000)
+    connection.execute(
+      "CREATE FULLTEXT INDEX ON [#{table}] ([title] LANGUAGE 1033) KEY INDEX [#{key_index}] " \
+        "ON [active_search] WITH CHANGE_TRACKING AUTO"
+    )
+
+    refresh = @index.store.method(:refresh)
+    refresh = refresh.super_method while refresh.owner == TestDeferredRefresh
+    refresh.call(@index.index_name)
+
+    assert_equal 1, @index.search("All, sunflower").results.total
+  end
+
   test "a declaration with collections builds an index that filters one" do
     index = ActiveSearch.index(:collection_probes)
     source = index.store.migration_source(index)
