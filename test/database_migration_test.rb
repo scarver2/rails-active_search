@@ -59,11 +59,29 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
         "ON [active_search] WITH CHANGE_TRACKING AUTO"
     )
 
-    refresh = @index.store.method(:refresh)
-    refresh = refresh.super_method while refresh.owner == TestDeferredRefresh
-    refresh.call(@index.index_name)
+    refresh_sqlserver_index
 
     assert_equal 1, @index.search("All, sunflower").results.total
+  end
+
+  test "SQL Server preserves words when the index has no stoplist" do
+    skip "only SQL Server has configurable full-text stoplists" unless store_adapter_name == :sqlserver
+    run_migration(:up)
+
+    connection = ActiveRecord::Base.connection
+    table = @source.table_name
+    key_index = "index_#{table}_on_id_for_fulltext"
+    connection.execute("DROP FULLTEXT INDEX ON [#{table}]")
+    CreationProbeDocument.reset_column_information
+    CreationProbeDocument.create!(article_id: 43, title: "the sunflower")
+    connection.execute(
+      "CREATE FULLTEXT INDEX ON [#{table}] ([title] LANGUAGE 1033) KEY INDEX [#{key_index}] " \
+        "ON [active_search] WITH (CHANGE_TRACKING = AUTO, STOPLIST = OFF)"
+    )
+
+    refresh_sqlserver_index
+
+    assert_equal 1, @index.search('"the"').results.total
   end
 
   test "a declaration with collections builds an index that filters one" do
@@ -535,6 +553,12 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
 
     def postgresql?
       store_adapter_name == :postgresql
+    end
+
+    def refresh_sqlserver_index
+      refresh = @index.store.method(:refresh)
+      refresh = refresh.super_method while refresh.owner == TestDeferredRefresh
+      refresh.call(@index.index_name)
     end
 
     def run_migration(direction)

@@ -29,22 +29,24 @@ module ActiveSearch
             table = connection.quote_table_name(model.table_name)
             columns = query_context.fields.map { |field| connection.quote_column_name(field) }
             column_list = columns.one? ? columns.first : "(#{columns.join(', ')})"
+            fulltext_index = fulltext_index_details(connection, model.table_name)
             sanitized_query = sanitize_contains_query(query_context.query.to_s,
-              stopwords: fulltext_stopwords(connection))
+              stopwords: fulltext_stopwords(connection, fulltext_index))
             return model.none.select(Arel.sql(id_select_sql(model, index)), "0 AS score") if sanitized_query.blank?
 
             search = connection.quote(sanitized_query)
             fulltext = "CONTAINSTABLE(#{table}, #{column_list}, #{search}) AS [active_search_fts]"
-            key = connection.quote_column_name(fulltext_key_column(connection, model.table_name))
+            key = connection.quote_column_name(fulltext_index.fetch("key_column"))
 
             model
               .select(Arel.sql(id_select_sql(model, index)), "[active_search_fts].[RANK] AS score")
               .joins("INNER JOIN #{fulltext} ON #{table}.#{key} = [active_search_fts].[KEY]")
           end
 
-          def fulltext_key_column(connection, table)
-            key = connection.select_value(<<~SQL.squish)
-              SELECT columns.name
+          def fulltext_index_details(connection, table)
+            details = connection.select_one(<<~SQL.squish)
+              SELECT columns.name AS key_column, fulltext_indexes.stoplist_id,
+                indexing_language.language_id
               FROM sys.fulltext_indexes AS fulltext_indexes
               INNER JOIN sys.index_columns AS key_columns
                 ON key_columns.object_id = fulltext_indexes.object_id
@@ -53,10 +55,15 @@ module ActiveSearch
               INNER JOIN sys.columns AS columns
                 ON columns.object_id = key_columns.object_id
                AND columns.column_id = key_columns.column_id
+              OUTER APPLY (
+                SELECT CASE WHEN MIN(language_id) = MAX(language_id) THEN MIN(language_id) END AS language_id
+                FROM sys.fulltext_index_columns
+                WHERE object_id = fulltext_indexes.object_id
+              ) AS indexing_language
               WHERE fulltext_indexes.object_id = OBJECT_ID(#{connection.quote(table)})
             SQL
 
-            key || raise(ConfigurationError, "No SQL Server full-text key found for #{table}")
+            details || raise(ConfigurationError, "No SQL Server full-text key found for #{table}")
           end
 
           # SQL Server has no boolean scalar type, so COALESCE(predicate, false) is invalid SQL.
@@ -106,12 +113,25 @@ module ActiveSearch
             end
           end
 
-          def fulltext_stopwords(connection)
-            @fulltext_stopwords ||= connection.select_values(<<~SQL.squish).index_with(true)
-              SELECT stopword
-              FROM sys.fulltext_system_stopwords
-              WHERE language_id = 1033
-            SQL
+          def fulltext_stopwords(connection, fulltext_index)
+            stoplist_id = fulltext_index.fetch("stoplist_id")
+            language_id = fulltext_index.fetch("language_id")
+
+            # A disabled stoplist indexes every word. For a multilingual index, keep the
+            # query intact rather than stripping terms based on a different column's language.
+            return {} if stoplist_id.nil? || language_id.nil?
+
+            words = if stoplist_id.to_i.zero?
+              connection.select_values(<<~SQL.squish)
+                SELECT stopword FROM sys.fulltext_system_stopwords WHERE language_id = #{language_id.to_i}
+              SQL
+            else
+              connection.select_values(<<~SQL.squish)
+                SELECT stopword FROM sys.fulltext_stopwords
+                WHERE stoplist_id = #{stoplist_id.to_i} AND language_id = #{language_id.to_i}
+              SQL
+            end
+            words.map(&:downcase).index_with(true)
           end
 
           def quote_contains_term(term)
