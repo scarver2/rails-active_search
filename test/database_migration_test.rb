@@ -20,6 +20,70 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
     assert verification.compatible?, verification.describe
   end
 
+  test "SQL Server checks Full-Text Search before creating the search table" do
+    skip "only SQL Server needs this migration preflight" unless store_adapter_name == :sqlserver
+    assert_not table_exists?
+
+    migration = build_migration
+    migration.define_singleton_method(:execute) do |sql|
+      if sql.include?("IsFullTextInstalled")
+        raise ActiveRecord::StatementInvalid, "SQL Server Full-Text Search is not installed"
+      end
+
+      connection.execute(sql)
+    end
+
+    error = assert_raises(ActiveRecord::StatementInvalid) { migration.migrate(:up) }
+    assert_match "Full-Text Search is not installed", error.message
+    assert_not table_exists?, "a failed preflight must leave the table uncreated"
+
+    run_migration(:up)
+
+    assert table_exists?, "the same migration must succeed once Full-Text Search is available"
+  end
+
+  test "SQL Server joins search hits on the configured full-text key" do
+    skip "only SQL Server returns a separate full-text key" unless store_adapter_name == :sqlserver
+    run_migration(:up)
+
+    connection = ActiveRecord::Base.connection
+    table = @source.table_name
+    key_index = "index_#{table}_on_external_key"
+    connection.execute("DROP FULLTEXT INDEX ON [#{table}]")
+    connection.add_column(table, :external_key, :integer, null: false)
+    connection.add_index(table, :external_key, unique: true, name: key_index)
+    CreationProbeDocument.reset_column_information
+    CreationProbeDocument.create!(article_id: 42, title: "sunflower", external_key: 10_000)
+    connection.execute(
+      "CREATE FULLTEXT INDEX ON [#{table}] ([title] LANGUAGE 1033) KEY INDEX [#{key_index}] " \
+        "ON [active_search] WITH CHANGE_TRACKING AUTO"
+    )
+
+    refresh_sqlserver_index
+
+    assert_equal 1, @index.search("All, sunflower").results.total
+  end
+
+  test "SQL Server preserves words when the index has no stoplist" do
+    skip "only SQL Server has configurable full-text stoplists" unless store_adapter_name == :sqlserver
+    run_migration(:up)
+
+    connection = ActiveRecord::Base.connection
+    table = @source.table_name
+    key_index = "index_#{table}_on_id_for_fulltext"
+    connection.execute("DROP FULLTEXT INDEX ON [#{table}]")
+    CreationProbeDocument.reset_column_information
+    CreationProbeDocument.create!(article_id: 43, title: "the sunflower")
+    connection.execute(
+      "CREATE FULLTEXT INDEX ON [#{table}] ([title] LANGUAGE 1033) KEY INDEX [#{key_index}] " \
+        "ON [active_search] WITH (CHANGE_TRACKING = AUTO, STOPLIST = OFF)"
+    )
+
+    refresh_sqlserver_index
+
+    assert_equal 1, @index.search('"the"').results.total
+  end
+
   test "a declaration with collections builds an index that filters one" do
     index = ActiveSearch.index(:collection_probes)
     source = index.store.migration_source(index)
@@ -35,6 +99,7 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
 
       index.store.write(index, ActiveSearch::Document.new(id: 1, definition: index.definition,
         data: { title: "ruby collections", account_id: 1, folder_ids: [ 3, 7 ], labels: %w[ red blue ] }))
+      index.store.refresh(index.name) if index.store.respond_to?(:refresh)
 
       assert_equal 1, index.search("ruby").results.total, "the text half of the index does not answer"
       assert_equal 1, index.all.filter(folder_ids: 7).results.total, "the collection column does not filter"
@@ -183,7 +248,10 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
   test "a table whose text column has no search index is incompatible, not compatible" do
     skip "SQLite keeps its text in a separate table" if store_adapter_name == :sqlite
 
-    without_search_index = @source.to_ruby.gsub(/^ *(add_index.*fulltext|add_column.*tsvector|add_index.*gin).*\n/, "")
+    without_search_index = @source.to_ruby.gsub(
+      /^ *(add_index.*fulltext|add_column.*tsvector|add_index.*gin|execute.*CREATE FULLTEXT INDEX).*\n/,
+      ""
+    )
     assert_no_match(/type: :fulltext|:tsvector|using: :gin/, without_search_index,
       "the strip left a search line behind")
 
@@ -284,11 +352,11 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
     assert_no_match(/adapter_name|case adapter/, ruby)
 
     expected = { sqlite: "create_virtual_table", postgresql: ":title_vector, :tsvector",
-                 mysql: "type: :fulltext" }.fetch(store_adapter_name)
+                 mysql: "type: :fulltext", sqlserver: "CREATE FULLTEXT INDEX" }.fetch(store_adapter_name)
     assert_match expected, ruby
 
     ({ sqlite: "tsvector", postgresql: "create_virtual_table",
-       mysql: "create_virtual_table" }).each do |adapter, absent|
+       mysql: "create_virtual_table", sqlserver: "create_virtual_table" }).each do |adapter, absent|
       assert_no_match(/#{absent}/, ruby) if adapter == store_adapter_name
     end
   end
@@ -389,7 +457,7 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
 
   private
     def narrowable?
-      %i[ postgresql mysql ].include?(store_adapter_name)
+      %i[ postgresql mysql sqlserver ].include?(store_adapter_name)
     end
 
     def account_id_column
@@ -403,6 +471,7 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
       case store_adapter_name
       when :postgresql then connection.execute("ALTER TABLE #{table} ALTER COLUMN account_id TYPE integer")
       when :mysql then connection.execute("ALTER TABLE #{table} MODIFY account_id INT")
+      when :sqlserver then connection.execute("ALTER TABLE #{table} ALTER COLUMN account_id int")
       when :sqlite
         connection.execute("ALTER TABLE #{table} DROP COLUMN account_id")
         connection.execute("ALTER TABLE #{table} ADD COLUMN account_id INTEGER")
@@ -429,11 +498,11 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
     end
 
     def retype_status_to_text
-      retype_status(postgresql: "text", mysql: "TEXT", sqlite: "TEXT")
+      retype_status(postgresql: "text", mysql: "TEXT", sqlite: "TEXT", sqlserver: "nvarchar(max)")
     end
 
     def retype_status_to_integer
-      retype_status(postgresql: "integer", mysql: "INT", sqlite: "INTEGER")
+      retype_status(postgresql: "integer", mysql: "INT", sqlite: "INTEGER", sqlserver: "bigint")
     end
 
     def retype_status(**types)
@@ -444,6 +513,7 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
       case store_adapter_name
       when :postgresql then connection.execute("ALTER TABLE #{table} ALTER COLUMN status TYPE #{type} USING NULL")
       when :mysql then connection.execute("ALTER TABLE #{table} MODIFY status #{type}")
+      when :sqlserver then connection.execute("ALTER TABLE #{table} ALTER COLUMN status #{type}")
       when :sqlite
         connection.execute("ALTER TABLE #{table} DROP COLUMN status")
         connection.execute("ALTER TABLE #{table} ADD COLUMN status #{type}")
@@ -451,7 +521,7 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
     end
 
     def database_adapter?
-      %i[ sqlite mysql postgresql ].include?(store_adapter_name)
+      %i[ sqlite mysql postgresql sqlserver ].include?(store_adapter_name)
     end
 
     def table_exists?
@@ -485,9 +555,19 @@ class DatabaseMigrationTest < ActiveSupport::TestCase
       store_adapter_name == :postgresql
     end
 
+    def refresh_sqlserver_index
+      refresh = @index.store.method(:refresh)
+      refresh = refresh.super_method while refresh.owner == TestDeferredRefresh
+      refresh.call(@index.index_name)
+    end
+
     def run_migration(direction)
+      build_migration.migrate(direction)
+    end
+
+    def build_migration
       Object.send(:remove_const, @source.class_name) if Object.const_defined?(@source.class_name)
       Object.class_eval(@source.to_ruby) # rubocop:disable Security/Eval
-      Object.const_get(@source.class_name).new.migrate(direction)
+      Object.const_get(@source.class_name).new
     end
 end

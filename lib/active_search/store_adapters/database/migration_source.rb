@@ -46,14 +46,18 @@ module ActiveSearch
         # generator reaches t.type and add_index, which cannot say FTS5 virtual table, FULLTEXT
         # index or tsvector column.
         def to_ruby
+          fields = text_names
+          table_start = [ *@store.migration_preflight_lines(fields), "    create_table :#{table_name} do |t|" ]
+
           <<~RUBY
             class #{class_name} < ActiveRecord::Migration[#{ActiveRecord::Migration.current_version}]
+            #{@store.migration_preamble_lines.join("\n")}
               def change
-                create_table :#{table_name} do |t|
+            #{table_start.join("\n")}
             #{column_lines.join("\n").indent(6)}
                 end
                 add_index :#{table_name}, #{key_index}, unique: true
-            #{@store.search_index_lines(table_name, text_names).join("\n")}
+            #{@store.search_index_lines(table_name, fields).join("\n")}
               end
             end
           RUBY

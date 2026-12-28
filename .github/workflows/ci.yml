@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       RUBY_VERSION: ruby-3.4.7
       RUBOCOP_CACHE_ROOT: tmp/rubocop
@@ -44,7 +44,7 @@ jobs:
         run: bin/rubocop -f github
 
   test-sqlite:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,7 +70,7 @@ jobs:
           if-no-files-found: ignore
 
   test-mysql:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       mysql:
         image: mysql:8.4@sha256:b3b90af2a6552ae30c266fdb7d5dd55f3afb72404bb78d37fe8a23eb857fd3fb
@@ -108,7 +108,7 @@ jobs:
           if-no-files-found: ignore
 
   test-postgresql:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:18@sha256:1957b2ff3137e4ef7f3bc813e74fff50b1e1ffddc85c8b9d6f14ade972be8687
@@ -144,8 +144,72 @@ jobs:
           path: ${{ github.workspace }}/tmp/screenshots
           if-no-files-found: ignore
 
+  test-sqlserver:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@a0102e0972be65f351c307e2d64b9314a57c8073 # v1.324.0
+        with:
+          ruby-version: ruby-3.4.7
+          bundler-cache: true
+
+      - name: Generate SQL Server password
+        run: |
+          password="Sql1!$(openssl rand -hex 24)"
+          echo "::add-mask::$password"
+          echo "MSSQL_SA_PASSWORD=$password" >> "$GITHUB_ENV"
+          echo "SQLSERVER_PASSWORD=$password" >> "$GITHUB_ENV"
+
+      - name: Start SQL Server with Full-Text Search
+        run: docker compose up --build --wait sqlserver
+
+      - name: Create test database
+        run: |
+          for attempt in {1..30}; do
+            if docker compose exec -T sqlserver /opt/mssql-tools18/bin/sqlcmd \
+              -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b \
+              -Q "CREATE DATABASE active_search_test"; then
+              exit 0
+            fi
+
+            echo "SQL Server is not ready for database creation (attempt $attempt/30)"
+            sleep 5
+          done
+
+          exit 1
+
+      - name: Run SQL Server tests
+        env:
+          RAILS_ENV: test
+          SEARCH_ADAPTER: sqlserver
+        run: |
+          bin/rails db:test:prepare
+          mapfile -t test_files < <(find test -path test/dummy -prune -o -name '*_test.rb' -print | sort)
+          shard_files=()
+          for index in "${!test_files[@]}"; do
+            if ((index % 4 == ${{ matrix.shard }})); then
+              shard_files+=("${test_files[$index]}")
+            fi
+          done
+          bin/rails test "${shard_files[@]}"
+
+      - name: Keep SQL Server logs
+        if: failure()
+        run: |
+          docker compose logs sqlserver
+          docker compose exec -T sqlserver sh -c \
+            'find /var/opt/mssql/log -maxdepth 1 -name "SQLFT*" -type f -exec iconv -f UTF-16LE -t UTF-8 {} \;'
+
   test-elasticsearch:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       elasticsearch:
         image: elasticsearch:9.5.2@sha256:7b92af0bc2055e499c903ad631b40e646bd07edd8cf206da9b9265942925e5e2
@@ -188,7 +252,7 @@ jobs:
           if-no-files-found: ignore
 
   test-elasticsearch7:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       ELASTICSEARCH_VERSION: "7"
       # Its own lockfile, so this job's bundle is cached like every other job's.
@@ -237,7 +301,7 @@ jobs:
           if-no-files-found: ignore
 
   test-elasticsearch8:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       ELASTICSEARCH_VERSION: "8"
       # Its own lockfile, so this job's bundle is cached like every other job's.
@@ -286,7 +350,7 @@ jobs:
           if-no-files-found: ignore
 
   test-opensearch:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       opensearch:
         image: opensearchproject/opensearch:3.8.0@sha256:bcc1797519726ceb6d651d4a3e60b7c30da91793914a8dfe75fd441d4f641509
@@ -329,7 +393,7 @@ jobs:
           if-no-files-found: ignore
 
   test-meilisearch:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       meilisearch:
         image: getmeili/meilisearch:v1.53.1@sha256:8d6643d86d71fad6ad3cba92cde7ccfce9e4d6c384bda67598eb553571c32431
@@ -373,7 +437,7 @@ jobs:
           if-no-files-found: ignore
 
   test-typesense:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       typesense:
         image: typesense/typesense:30.2@sha256:610f2d34b1f93d00762869da2c67736775e5798d19a2c8b91b014b8a0cc1e110
@@ -417,7 +481,7 @@ jobs:
           if-no-files-found: ignore
 
   test-solr:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -460,7 +524,7 @@ jobs:
           if-no-files-found: ignore
 
   test-redis-search:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       redis:
         image: redis/redis-stack:7.4.0-v8@sha256:5d5154123426693540ea6c1d9e638eae2bf2024879c839db6fcfdd7717e817c7
@@ -493,7 +557,7 @@ jobs:
           if-no-files-found: ignore
 
   test-manticore:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       manticore:
         image: manticoresearch/manticore:29.0.2@sha256:647ff5da4de6361eb043417a8f19b9e05041d3cfa1c3566665c07bc872cd15c3
